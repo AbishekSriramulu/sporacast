@@ -1,0 +1,8 @@
+Sporacast
+Copyright holders retain the rights in their contributions.
+
+This distribution is licensed under the Apache License, Version 2.0.
+It does not bundle LightGBM, NumPy, SciPy, Pandas or Polars; those dependencies
+retain their own licenses. No pretrained models or datasets are included.
+
+Methods and mathematical references are described in docs/methods.md.

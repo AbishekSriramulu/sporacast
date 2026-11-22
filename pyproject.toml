@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sporacast"
+version = "0.2.0"
+description = "Profile-guided forecasting for intermittent panels"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+keywords = ["forecasting", "intermittent-demand", "time-series", "automl"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+  "numpy==1.26.4",
+  "polars==1.44.1",
+  "pandas==2.1.4",
+  "scipy==1.15.3",
+  "lightgbm==4.6.0",
+]
+
+[project.urls]
+Repository = "https://github.com/AbishekSriramulu/sporacast"
+Documentation = "https://github.com/AbishekSriramulu/sporacast#readme"
+
+[project.optional-dependencies]
+dev = ["build>=1.3,<2", "pytest>=8.3,<10", "ruff>=0.12,<1", "twine>=6,<7"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sporacast"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/examples", "/docs", "/README.md", "/LICENSE", "/NOTICE", "/pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
