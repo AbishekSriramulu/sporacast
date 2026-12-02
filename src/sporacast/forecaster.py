@@ -10,6 +10,7 @@ import pandas as pd
 import polars as pl
 
 from ._direct import DirectTrees, empirical_law
+from ._zero_shot import ZeroShotFeatures, normalize_forecasters
 from .data import Covariates, Panel, _utc_ticks, as_polars
 from .evaluation import Evaluation
 from .persistence import read_state, write_state
@@ -48,6 +49,8 @@ class Sporacast:
         time_col="ds",
         target_col="y",
         history_window=None,
+        direct_row_budget=None,
+        zero_shot_forecasters=None,
     ):
         if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
             raise ValueError("horizon must be a positive integer")
@@ -61,6 +64,12 @@ class Sporacast:
             or history_window < 2
         ):
             raise ValueError("history_window must be None or at least two source periods")
+        if direct_row_budget is not None and (
+            isinstance(direct_row_budget, bool)
+            or not isinstance(direct_row_budget, int)
+            or direct_row_budget < horizon
+        ):
+            raise ValueError("direct_row_budget must be None or at least the forecast horizon")
         if metric is not None and evaluation is not None:
             raise ValueError("choose metric or evaluation, not both")
         if metric is not None:
@@ -87,6 +96,12 @@ class Sporacast:
         self.residual_backend, self.source_timing = residual_backend, source_timing
         self.id_col, self.time_col, self.target_col = id_col, time_col, target_col
         self.history_window = history_window
+        self.direct_row_budget = direct_row_budget
+        self.zero_shot_forecasters = normalize_forecasters(zero_shot_forecasters)
+        self._zero_shot_features = (
+            ZeroShotFeatures(self.zero_shot_forecasters, source_timing=source_timing)
+            if self.zero_shot_forecasters else None
+        )
         self._fitted = False
         self._profile = None
         self._candidates = []
@@ -116,6 +131,7 @@ class Sporacast:
         )
         has_covariates = bool(
             self.covariates.static or self.covariates.historical or self.covariates.future
+            or self._zero_shot_features is not None
         )
         support = max([2, *measured.lags])
         direct_ok = panel.history.shape[1] > support
@@ -318,15 +334,10 @@ class Sporacast:
                 quantiles = empirical_law(panel.history, self.horizon)
             elif candidate["kind"] == "direct":
                 if direct is None:
-                    direct = DirectTrees(
-                        horizon=self.horizon,
-                        lags=self._profile.lags,
-                        windows=self._profile.windows,
-                        period=self._profile.period,
-                        num_threads=self.num_threads,
-                        seed=self.seed,
-                    ).fit(panel, self.evaluation)
-                quantiles = direct.predict(panel, future=future)
+                    direct = self._fit_direct(panel)
+                extra = (dict(issue_at=issue_at, information_times=self._information_times(panel))
+                         if self._zero_shot_features is not None else {})
+                quantiles = direct.predict(panel, future=future, **extra)
             else:
                 law = law_outputs[candidate["calendar"]]
                 quantiles = law["quantiles"][candidate["variant"]]
@@ -334,6 +345,22 @@ class Sporacast:
                 quantiles=quantiles, point=self._readout(quantiles, candidate.get("readout"))
             )
         return outputs, direct, law_outputs
+
+    def _fit_direct(self, panel):
+        return DirectTrees(
+            horizon=self.horizon,
+            lags=self._profile.lags,
+            windows=self._profile.windows,
+            period=self._profile.period,
+            num_threads=self.num_threads,
+            seed=self.seed,
+            row_budget=self.direct_row_budget,
+            zero_shot_features=self._zero_shot_features,
+        ).fit(panel, self.evaluation, information_times=(
+            self._information_times(panel)
+            if self._zero_shot_features is not None and getattr(self, "_source_times", None) is not None
+            else None
+        ))
 
     def _score_record(self, actual, output, panel):
         prediction = output["quantiles"] if self.evaluation.metric == "crps9" else output["point"]
@@ -763,18 +790,13 @@ class Sporacast:
         if candidate["kind"] == "empirical":
             quantiles = empirical_law(panel.history, self.horizon)
         elif candidate["kind"] == "direct":
-            self._last_direct = DirectTrees(
-                horizon=self.horizon,
-                lags=self._profile.lags,
-                windows=self._profile.windows,
-                period=self._profile.period,
-                num_threads=self.num_threads,
-                seed=self.seed,
-            ).fit(panel, self.evaluation)
+            self._last_direct = self._fit_direct(panel)
             if self._needs_future and future is None:
                 self._current = None
                 return
-            quantiles = self._last_direct.predict(panel, future)
+            extra = (dict(issue_at=issue_at, information_times=self._information_times(panel))
+                     if self._zero_shot_features is not None else {})
+            quantiles = self._last_direct.predict(panel, future, **extra)
         else:
             future_dates = panel.future_dates(self.horizon)
             available = _clock(future_dates[-1]) + pd.tseries.frequencies.to_offset(self.freq)
@@ -834,7 +856,10 @@ class Sporacast:
         if self._needs_future:
             if future is None:
                 raise ValueError("future-known covariates are required for every future row")
-            quantiles = self._last_direct.predict(self._panel_state, future)
+            extra = (dict(issue_at=self._issue_at,
+                          information_times=self._information_times(self._panel_state))
+                     if self._zero_shot_features is not None else {})
+            quantiles = self._last_direct.predict(self._panel_state, future, **extra)
             candidate = next(
                 item for item in self._candidates if item["name"] == self._selected["recipe"]
             )
@@ -908,6 +933,8 @@ class Sporacast:
             len(self._issued),
         )
         engine_states = {key: engine.state_dict() for key, engine in self._engines.items()}
+        provider_events = (len(self._zero_shot_features.events)
+                           if self._zero_shot_features is not None else 0)
         try:
             self._panel_state, self._source_times = self._history_panel(merged), source_times
             now = _clock(issue_at) if issue_at is not None else self._default_issue(merged)
@@ -930,6 +957,8 @@ class Sporacast:
             self._fit_current(now)
         except Exception:
             from ._core.engine import LawEngine
+            if self._zero_shot_features is not None:
+                del self._zero_shot_features.events[provider_events:]
 
             (
                 self._panel_state,
@@ -1000,6 +1029,8 @@ class Sporacast:
                 feature_names=list(self._last_direct.feature_names),
                 supervised_rows=self._last_direct.rows,
             )
+            if self._last_direct.row_support is not None:
+                details["supervised_row_support"] = deepcopy(self._last_direct.row_support)
         else:
             details.update(
                 observed_counts=np.isfinite(self._panel_state.history).sum(axis=1).tolist(),
@@ -1010,7 +1041,7 @@ class Sporacast:
         return details
 
     def explain(self):
-        return dict(
+        report = dict(
             fitted=self._fitted,
             profile=self.profile_report(),
             candidates=deepcopy(self._candidates),
@@ -1025,34 +1056,42 @@ class Sporacast:
                 scope="common observed source prefix for every recipe and training scale",
             ),
         )
+        if self.direct_row_budget is not None:
+            report["data_policy"]["direct_row_budget"] = self.direct_row_budget
+        if self._zero_shot_features is not None:
+            report["zero_shot_forecasts"] = self._zero_shot_features.manifest() | dict(
+                design_events=deepcopy(self._zero_shot_features.events)
+            )
+        return report
 
     explain_router = explain
 
     def save(self, path):
         if not self._fitted:
             raise RuntimeError("fit before saving the forecasting model")
+        constructor = dict(
+            freq=self.freq,
+            horizon=self.horizon,
+            evaluation=self.evaluation.to_dict(),
+            covariates=self.covariates.to_dict(),
+            lags=self.lags,
+            num_threads=self.num_threads,
+            seed=self.seed,
+            source_timing=self.source_timing,
+            history_window=self.history_window,
+            id_col=self.id_col,
+            time_col=self.time_col,
+            target_col=self.target_col,
+        )
+        if self.direct_row_budget is not None:
+            constructor["direct_row_budget"] = self.direct_row_budget
         write_state(
             path,
             dict(
                 version=1,
-                constructor=dict(
-                    freq=self.freq,
-                    horizon=self.horizon,
-                    evaluation=self.evaluation.to_dict(),
-                    covariates=dict(
-                        static=self.covariates.static,
-                        historical=self.covariates.historical,
-                        future=self.covariates.future,
-                    ),
-                    lags=self.lags,
-                    num_threads=self.num_threads,
-                    seed=self.seed,
-                    source_timing=self.source_timing,
-                    history_window=self.history_window,
-                    id_col=self.id_col,
-                    time_col=self.time_col,
-                    target_col=self.target_col,
-                ),
+                constructor=constructor,
+                zero_shot_forecasts=(None if self._zero_shot_features is None
+                                     else self._zero_shot_features.manifest()),
                 panel=self._panel_state.to_dict(),
                 profile=self._profile.to_dict(),
                 candidates=self._candidates,
@@ -1077,7 +1116,7 @@ class Sporacast:
         )
 
     @classmethod
-    def load(cls, path, *, residual_backend=None):
+    def load(cls, path, *, residual_backend=None, zero_shot_forecasters=None):
         from ._core.engine import LawEngine
         from .profile import Profile
 
@@ -1088,7 +1127,15 @@ class Sporacast:
         arguments["evaluation"] = Evaluation.from_dict(arguments["evaluation"])
         arguments["covariates"] = Covariates(**arguments["covariates"])
         arguments["residual_backend"] = residual_backend
+        arguments["zero_shot_forecasters"] = zero_shot_forecasters
         result = cls(**arguments)
+        saved_providers = state.get("zero_shot_forecasts")
+        if saved_providers is not None:
+            if result._zero_shot_features is None:
+                raise ValueError("saved model requires its named zero-shot providers")
+            result._zero_shot_features.verify_manifest(saved_providers)
+        elif result._zero_shot_features is not None:
+            raise ValueError("saved base model has no zero-shot provider predictors")
         result._panel_state, result._profile = (
             Panel.from_dict(state["panel"]),
             Profile.from_dict(state["profile"]),
@@ -1105,7 +1152,9 @@ class Sporacast:
             for key, value in state["engines"].items()
         }
         result._last_direct = (
-            None if state["direct"] is None else DirectTrees.from_state(state["direct"])
+            None if state["direct"] is None else DirectTrees.from_state(
+                state["direct"], zero_shot_features=result._zero_shot_features
+            )
         )
         if state["calibrator"] is not None:
             from ._core.count_calibration import FractionCDF

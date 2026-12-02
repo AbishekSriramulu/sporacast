@@ -7,6 +7,7 @@ categories are looked up in that past snapshot, never in future targets.
 from __future__ import annotations
 
 from collections import defaultdict
+from hashlib import blake2b
 
 import numpy as np
 import polars as pl
@@ -112,6 +113,74 @@ def _supervised_count(length, horizon):
     return int(np.sum(leads * length - leads * (leads + 1) // 2))
 
 
+def _lead_counts(length, horizon):
+    complete = np.bincount(np.clip(length - 1, 0, horizon), minlength=horizon + 1)[1:]
+    active = np.cumsum(complete[::-1])[::-1]
+    first = np.maximum(length - 1, 0).sum()
+    return first - np.r_[0, np.cumsum(active[:-1])]
+
+
+def _lead_quotas(available, budget):
+    # Water filling allocates an equal quota to each lead until the lead
+    # exhausts its own observations. Shorter leads get fractional remainders.
+    low, high = 0, budget + 1
+    while high - low > 1:
+        midpoint = (low + high) // 2
+        if np.minimum(available, midpoint).sum() <= budget:
+            low = midpoint
+        else:
+            high = midpoint
+    quotas = np.minimum(available, low)
+    extra = budget - int(quotas.sum())
+    quotas[np.flatnonzero(available > low)[:extra]] += 1
+    return quotas
+
+
+def _sample_issues(history, first, available, quotas, seed, series_weight, covariates):
+    # Stratify across each lead's full issue span. Seeded draws within strata
+    # avoid systematically sampling the same phase of a periodic signal.
+    ticks = history.shape[1]
+    rng = np.random.default_rng(seed)
+    def series_key(i):
+        digest = blake2b(history[i].view(np.uint8), digest_size=32)
+        for _, _, _, values, _ in covariates:
+            digest.update(values[i].view(np.uint8))
+        return first[i], digest.digest()
+
+    order = np.asarray(sorted(range(len(history)), key=series_key))
+    starts = first[order]
+    prefix = np.r_[0, np.cumsum(starts, dtype=np.int64)]
+    by_issue = defaultdict(list)
+    fit_weights = []
+    for lead, (total, take) in enumerate(zip(available, quotas), start=1):
+        if not take:
+            continue
+        boundaries = np.arange(take + 1, dtype=np.int64) * total // take
+        ranks = rng.integers(boundaries[:-1], boundaries[1:])
+        low = np.full(take, starts[0], dtype=np.int64)
+        high = np.full(take, ticks - lead - 1, dtype=np.int64)
+        while np.any(low < high):
+            mid = (low + high) // 2
+            active = np.searchsorted(starts, mid, side="right")
+            before_end = active * (mid + 1) - prefix[active]
+            earlier = ranks < before_end
+            high = np.where(earlier, mid, high)
+            low = np.where(earlier, low, mid + 1)
+        active_before = np.searchsorted(starts, low, side="left")
+        before = active_before * low - prefix[active_before]
+        members = order[ranks - before]
+        for issue, item, size in zip(low, members, np.diff(boundaries), strict=True):
+            by_issue[int(issue)].append((int(item), lead, size * series_weight[item]))
+    for rows in by_issue.values():
+        rows.sort()
+    for issue in sorted(by_issue):
+        fit_weights.extend(weight for _, _, weight in by_issue[issue])
+    return (
+        {issue: [(item, lead) for item, lead, _ in rows] for issue, rows in by_issue.items()},
+        np.asarray(fit_weights, dtype=np.float64),
+    )
+
+
 def _issuance_rows(history, t, horizon, training):
     # This generator preserves the original chronological, series-first order.
     for i in np.flatnonzero(np.isfinite(history[:, t])):
@@ -129,9 +198,15 @@ def _design(
     period=1,
     future=None,
     training=True,
+    covariates=None,
+    selected=None,
+    row_count=None,
+    zero_shot_features=None,
+    information_times=None,
+    issue_at=None,
 ):
     history = panel.history
-    covariates = _covariates(panel, future)
+    covariates = _covariates(panel, future) if covariates is None else covariates
     names = [f"lag:{lag}" for lag in lags]
     for width in windows:
         names.extend((f"mean:{width}", f"occurrence:{width}", f"spread:{width}"))
@@ -152,16 +227,22 @@ def _design(
     # the full longest window would discard every training row for an
     # expanding-history feature.
     support = max([2, *lags])
-    if training:
-        rows = _supervised_count(history.shape[1] - _first_issues(history, support), horizon)
-    else:
-        rows = len(panel.ids) * horizon if history.shape[1] >= support else 0
+    if row_count is None:
+        if training:
+            row_count = _supervised_count(
+                history.shape[1] - _first_issues(history, support), horizon
+            )
+        else:
+            row_count = len(panel.ids) * horizon if history.shape[1] >= support else 0
+    rows = row_count
     x = np.empty((rows, len(names)), dtype=np.float64)
     y = np.empty(rows if training else 0, dtype=np.float64)
     indices = np.empty(rows, dtype=int)
+    feature_coordinates = [] if zero_shot_features is not None else None
     row = 0
     future_dates = None if training else panel.future_dates(horizon)
-    for t in range(history.shape[1]):
+    ticks = sorted(selected) if selected is not None and not statistics else range(history.shape[1])
+    for t in ticks:
         if statistics:
             observed = np.isfinite(history[:, t])
             observed_indices = np.flatnonzero(observed)
@@ -175,8 +256,13 @@ def _design(
                         slot[1] += 1
         if t + 1 < support or (not training and t != history.shape[1] - 1):
             continue
+        coordinates = (
+            _issuance_rows(history, t, horizon, training)
+            if selected is None
+            else selected.get(t, ())
+        )
         previous = -1
-        for i, lead in _issuance_rows(history, t, horizon, training):
+        for i, lead in coordinates:
             if i != previous:
                 past = history[i, : t + 1]
                 # These coordinates belong to the issuance, shared by its leads.
@@ -215,9 +301,18 @@ def _design(
             if training:
                 y[row] = history[i, t + lead]
             indices[row] = i
+            if feature_coordinates is not None:
+                feature_coordinates.append((t, i, lead))
             row += 1
     if row != rows:
         raise RuntimeError("direct design row count differs from its planned size")
+    if zero_shot_features is not None:
+        external = zero_shot_features.augment(
+            panel, feature_coordinates, horizon=horizon, training=training, future=future,
+            information_times=information_times, issue_at=issue_at,
+        )
+        x = np.column_stack((x, external))
+        names.extend(zero_shot_features.feature_names)
     return x, y, indices, tuple(names)
 
 
@@ -228,7 +323,12 @@ def supervised_rows(panel, *, horizon, lags, windows, period=1):
 class DirectTrees:
     """Shared lag/covariate design with nine independently fitted quantile heads."""
 
-    def __init__(self, *, horizon, lags, windows, period=1, num_threads=1, seed=0):
+    def __init__(self, *, horizon, lags, windows, period=1, num_threads=1, seed=0, row_budget=None,
+                 zero_shot_features=None):
+        if row_budget is not None and (
+            isinstance(row_budget, bool) or not isinstance(row_budget, int) or row_budget < horizon
+        ):
+            raise ValueError("direct row budget must be None or at least the forecast horizon")
         self.parameters = dict(
             horizon=horizon,
             lags=tuple(lags),
@@ -237,29 +337,80 @@ class DirectTrees:
             num_threads=num_threads,
             seed=seed,
         )
+        if row_budget is not None:
+            self.parameters["row_budget"] = row_budget
+        self.row_support = None
+        self.zero_shot_features = zero_shot_features
         self.models = []
 
-    def fit(self, panel, evaluation):
+    def fit(self, panel, evaluation, *, information_times=None):
         import lightgbm as lgb
 
         if lgb.__version__ != "4.6.0":
             raise RuntimeError("direct trees require the declared LightGBM 4.6.0 runtime")
-        design, target, indices, self.feature_names = supervised_rows(
-            panel, **{key: self.parameters[key] for key in ("horizon", "lags", "windows", "period")}
+        options = {key: self.parameters[key] for key in ("horizon", "lags", "windows", "period")}
+        budget = self.parameters.get("row_budget")
+        selected, sampled_weights, covariates = None, None, None
+        scales = evaluation.scale(panel.history)
+        series_weight = np.divide(
+            1.0,
+            scales,
+            out=np.zeros(len(scales)),
+            where=np.isfinite(scales) & (scales > 0),
+        )
+        if budget is not None:
+            horizon = options["horizon"]
+            ticks = panel.history.shape[1]
+            first = _first_issues(panel.history, max([2, *options["lags"]]))
+            available = _lead_counts(ticks - first, horizon)
+            binding = int(available.sum()) > budget
+            quotas = _lead_quotas(available, budget) if binding else available
+            if binding:
+                if panel.categorical_schema:
+                    raise ValueError("binding direct row budgets require numeric covariates")
+                if (series_weight == 0).any():
+                    raise ValueError(
+                        "binding direct row budgets require a positive finite scale for every series"
+                    )
+                # Compare the numeric prefixes, independent of display IDs. Equal
+                # histories yield identical rows regardless of which ID is selected.
+                covariates = _covariates(panel)
+                selected, sampled_weights = _sample_issues(
+                    panel.history, first, available, quotas,
+                    self.parameters["seed"], series_weight, covariates,
+                )
+                row_count = budget
+            else:
+                row_count = int(available.sum())
+            self.row_support = dict(
+                budget=budget,
+                budget_binding=binding,
+                available_by_lead=available.tolist(),
+                fitted_by_lead=quotas.tolist(),
+            )
+        else:
+            row_count = None
+        design, target, indices, self.feature_names = _design(
+            panel, **options, covariates=covariates, selected=selected, row_count=row_count,
+            zero_shot_features=self.zero_shot_features, information_times=information_times,
         )
         self.rows = len(target)
-        if not len(target):
+        if not self.rows:
             raise ValueError("insufficient history for the selected lag/covariate design")
-        scales = evaluation.scale(panel.history)
-        weights = np.divide(
-            1.0,
-            scales[indices],
-            out=np.zeros(len(indices)),
-            where=np.isfinite(scales[indices]) & (scales[indices] > 0),
-        )
+        weights = series_weight[indices] if sampled_weights is None else sampled_weights
+        if selected is not None:
+            # LightGBM samples row positions while building feature bins.
+            # Give identical numerical rows the same order after ID relabeling.
+            order = np.lexsort((weights, target, *design.T[::-1]))
+            design, target, weights = design[order], target[order], weights[order]
         if not weights.any():
             weights = np.ones(len(indices))
         weights /= weights.mean()
+        if self.row_support is not None:
+            lead = design[:, self.feature_names.index("lead")].astype(int)
+            self.row_support["positive_weight_by_lead"] = np.bincount(
+                lead[weights > 0], minlength=options["horizon"] + 1
+            )[1:].tolist()
         self.models = []
         for level in DECILES:
             model = lgb.train(
@@ -287,7 +438,7 @@ class DirectTrees:
             self.models.append(model.model_to_string())
         return self
 
-    def predict(self, panel, future=None):
+    def predict(self, panel, future=None, *, issue_at=None, information_times=None):
         import lightgbm as lgb
 
         future = _checked_future(panel, self.parameters["horizon"], future)
@@ -295,6 +446,9 @@ class DirectTrees:
             panel,
             future=future,
             training=False,
+            zero_shot_features=self.zero_shot_features,
+            issue_at=issue_at,
+            information_times=information_times,
             **{key: self.parameters[key] for key in ("horizon", "lags", "windows", "period")},
         )
         if names != self.feature_names:
@@ -312,19 +466,32 @@ class DirectTrees:
         )
 
     def state_dict(self):
-        return dict(
+        state = dict(
             parameters=self.parameters,
             models=self.models,
             feature_names=self.feature_names,
             rows=self.rows,
         )
+        if self.row_support is not None:
+            state["row_support"] = self.row_support
+        if self.zero_shot_features is not None:
+            state["zero_shot_forecasts"] = self.zero_shot_features.manifest()
+        return state
 
     @classmethod
-    def from_state(cls, state):
-        result = cls(**state["parameters"])
+    def from_state(cls, state, *, zero_shot_features=None):
+        saved = state.get("zero_shot_forecasts")
+        if saved is not None:
+            if zero_shot_features is None:
+                raise ValueError("saved model requires its named zero-shot providers")
+            zero_shot_features.verify_manifest(saved)
+        elif zero_shot_features is not None:
+            raise ValueError("saved base model has no zero-shot provider predictors")
+        result = cls(**state["parameters"], zero_shot_features=zero_shot_features)
         result.models, result.feature_names, result.rows = (
             state["models"],
             tuple(state["feature_names"]),
             state["rows"],
         )
+        result.row_support = state.get("row_support")
         return result

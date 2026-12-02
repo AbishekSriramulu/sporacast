@@ -27,9 +27,13 @@ Names identify schema and axes. Their linguistic meaning does not select a
 recipe. Categorical statistics pool lawful past observations and shrink toward
 the corresponding past global mean. Unseen categories use that global fallback.
 
-## Direct-tree row budget in 0.2.0.dev0
+## Direct-tree row budget
 
-The [reference wheel](https://github.com/AbishekSriramulu/sporacast/releases/tag/freshretailnet-0.2.0.dev0) accepts the optional constructor argument `direct_row_budget`. Its default, `None`, uses all available supervised rows. A positive integer at least as large as the horizon sets the maximum per direct fit. When this limit binds, the model samples across forecast leads and the available history. Inspect the counts with `explain()["fitted_parameters"]["supervised_row_support"]`. The stable 0.2.0 constructor does not take this argument.
+The optional constructor argument `direct_row_budget` is part of the normal package. Its default, `None`, uses all available supervised rows. A positive integer at least as large as the horizon sets the maximum per direct fit. When this limit binds, the model samples across forecast leads and the available history. Inspect the counts with `explain()["fitted_parameters"]["supervised_row_support"]`.
+
+## Caller-supplied zero-shot forecasts
+
+`zero_shot_forecasters=None` retains the ordinary path; empty mappings and empty lists/tuples behave the same way. A nonempty named mapping supplies point and labelled-decile predictors at the native historical and current issues. See the [provider contract, availability rules and archive example](zero-shot-forecasters.md). No external forecasting dependencies, model downloads or calls are added to the default path. Reload provider-enabled archives with the same named providers using `Sporacast.load(path, zero_shot_forecasters=providers)`.
 
 ## Construction and inspection
 

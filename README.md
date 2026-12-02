@@ -15,9 +15,7 @@ Sporacast supports Python 3.11 and 3.12.
 python -m pip install sporacast
 ```
 
-The [0.2.0.dev0 reference release](https://github.com/AbishekSriramulu/sporacast/releases/tag/freshretailnet-0.2.0.dev0) supplies a separate wheel for applications that use the direct-tree training-row budget. FreshRetailNet-LT uses this build for its base **Sporacast v2** entry.
-
-The [seven-day FreshRetailNet-LT leaderboard](https://abisheksriramulu.github.io/freshretailnet-intermittent-benchmark/?task=daily-7#leaderboard) also shows **Sporacast with zero-shot forecast features**, listed as **Sporacast v2 · CIProto + t0-gamma features**. For each store-product pair and forecast lead, the benchmark supplies a point forecast and nine deciles from each frozen foundation model. Sporacast uses those 20 extra predictors alongside its usual features to learn from recorded sales. During training, each historical forecast uses only information available when that forecast would have been issued.
+There is one Sporacast package. Ordinary inputs and caller-supplied zero-shot forecast inputs are options in the same distribution. Historical [FreshRetailNet-LT results](https://abisheksriramulu.github.io/freshretailnet-intermittent-benchmark/?task=daily-7#leaderboard) retain their evaluated package and input configuration; a new release does not inherit earlier scores.
 
 ## Use
 
@@ -64,6 +62,30 @@ The default LightGBM dependency is 4.6.0. The residual/bag recipe additionally
 requires an explicitly declared isolated 4.7.0 fitting runtime. It is excluded
 with an explanation when that runtime is absent. No runtime is downloaded or
 installed by forecasting calls.
+
+## Optional zero-shot forecast inputs
+
+Pass named providers with `zero_shot_forecasters={"external": provider}`. Each
+provider implements `forecast(request)` and declares frozen JSON `provenance`.
+Sporacast joins its point and nine deciles to the same historical series,
+issue and lead before fitting its direct quantile heads. Forecasts are inputs;
+observed outcomes remain the training labels.
+
+Omitting the argument, `None`, `{}`, `[]` and `()` use the ordinary workflow.
+No external forecasting model is imported, downloaded or called by default.
+The caller chooses and prepares providers. CIProto and t0-gamma are one
+benchmark configuration, not package dependencies.
+
+Historical training and validation windows also need issue-time forecasts.
+Providers receive detached permissible context, or can declare
+`requires_context=False` to read an already issued forecast archive. Explicit
+`information_times` determine historical release clocks; target outcomes must
+still be unavailable when their features were issued. See the
+[provider API and archive example](https://github.com/AbishekSriramulu/sporacast/blob/main/docs/zero-shot-forecasters.md).
+
+`direct_row_budget` is an optional general training control. It bounds direct
+tree rows while retaining the available source history and stratifying across
+forecast leads. Its default is `None`.
 
 ## Guides
 
