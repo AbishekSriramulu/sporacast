@@ -1,6 +1,6 @@
 # Sporacast
 
-Profile-guided forecasting for intermittent panels of nonnegative time series.
+Sporacast is a [RabbitHawk](https://rabbithawk.com/) package for forecasting panels of intermittent, nonnegative time series.
 
 Sporacast measures a training panel, admits supported forecasting recipes,
 selects a base system on earlier validation origins, and evaluates corrections
@@ -15,7 +15,7 @@ Sporacast supports Python 3.11 and 3.12.
 python -m pip install sporacast
 ```
 
-The [0.2.0.dev0 reference release](https://github.com/AbishekSriramulu/sporacast/releases/tag/freshretailnet-0.2.0.dev0) supplies a separate wheel for applications that use the direct-tree training-row budget. Its release page gives the install command.
+The [0.2.0.dev0 reference release](https://github.com/AbishekSriramulu/sporacast/releases/tag/freshretailnet-0.2.0.dev0) supplies a separate wheel for applications that use the direct-tree training-row budget. The [FreshRetailNet-LT leaderboard](https://abisheksriramulu.github.io/freshretailnet-intermittent-benchmark/) evaluates this build as its base Sporacast v2 entry.
 
 ## Use
 
