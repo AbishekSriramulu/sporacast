@@ -12,10 +12,9 @@ The training profile measures usable history, occurrence, positive-size
 dispersion, burst concentration, dependence and simple baseline residuals.
 Automatic lags use support-adjusted training autocorrelation. A bounded
 multirate window bank combines horizon, supported seasonal scale and long-run
-history. Calendar periods are priors for coordinates, not declarations that a
-particular architecture wins. Manual lag choices remain explicit.
+history. Calendar periods supply candidate time features. Users can also specify lags manually.
 
-These measurements admit capabilities, not winners. V1 compares the admitted
+The profile determines which recipes are eligible. V1 compares the eligible
 complete forecasts using the caller's evaluation contract. V2 evaluates a small
 correction menu on forecasts genuinely issued from its earlier mature history.
 Identity is always a control. Warmup predictions remain in policy scores, and
@@ -40,8 +39,7 @@ are whole forecast alternatives: a residual trained for the adaptive parent is
 never added to the unwrapped law. Existing controls win numerical ties. The raw
 law needs at least three mature V2 origins and improvement in two of three
 consecutive blocks against the best reference policy before it can replace it.
-Without V2, the reference remains selected. This is a validation-support rule,
-not a guarantee of future superiority.
+Without V2, the reference remains selected.
 
 The final report names both V1 finalists and the actual V2-selected producer.
 Frequency and dataset identity do not determine their selection. Raw-only
@@ -98,16 +96,13 @@ Repeated target dates stay in their overlap component; they are not treated as
 independent new temporal evidence. Antithetic member weights pair complementary
 perturbations. Raw bag, native residual law and supported lower-tail projections
 remain matched alternatives. Insufficient mature support falls back visibly.
-The member count is an algorithmic variance-control choice, not a learned
-dataset fingerprint or a claim of eight independent samples.
 
 ## Count calibration and point actions
 
 For a fractional count quantile, the calibration event is `Y <= floor(q)`.
 A restricted two-coefficient Bernoulli calibration uses only mature issued
 origins, equal total mass per origin, a fixed ridge prior, and an identity
-fallback before three supported origins. It is a likelihood calibration, not
-a disguised optimization of a scaled pinball score.
+fallback before three supported origins.
 
 For RMSSE point decisions this can modify an auxiliary count law while leaving
 the public deciles unchanged. H=1 reads the median. Longer horizons use a

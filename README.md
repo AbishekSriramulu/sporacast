@@ -15,6 +15,8 @@ Sporacast supports Python 3.11 and 3.12.
 python -m pip install sporacast
 ```
 
+The [0.2.0.dev0 reference release](https://github.com/AbishekSriramulu/sporacast/releases/tag/freshretailnet-0.2.0.dev0) supplies a separate wheel for applications that use the direct-tree training-row budget. Its release page gives the install command.
+
 ## Use
 
 ```python
@@ -37,8 +39,6 @@ Choose the metric you want to optimize. Common choices are `mase`, `rmsse` and
 `scaled_crps9`; `crps9` is the unscaled quantile score. Recipe selection remains
 automatic. For custom scaling, seasonal denominators or aggregation, pass an
 `Evaluation` contract instead of `metric`.
-Version one supports these three metric families. Additional built-in losses
-and user-defined metrics are reserved for later versions.
 
 `point` is the selected point action. `q10` through `q90` are ordered deciles.
 The mean of these nine values is not an identified full-distribution mean.

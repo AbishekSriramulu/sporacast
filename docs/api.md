@@ -27,6 +27,10 @@ Names identify schema and axes. Their linguistic meaning does not select a
 recipe. Categorical statistics pool lawful past observations and shrink toward
 the corresponding past global mean. Unseen categories use that global fallback.
 
+## Direct-tree row budget in 0.2.0.dev0
+
+The [reference wheel](https://github.com/AbishekSriramulu/sporacast/releases/tag/freshretailnet-0.2.0.dev0) accepts the optional constructor argument `direct_row_budget`. Its default, `None`, uses all available supervised rows. A positive integer at least as large as the horizon sets the maximum per direct fit. When this limit binds, the model samples across forecast leads and the available history. Inspect the counts with `explain()["fitted_parameters"]["supervised_row_support"]`. The stable 0.2.0 constructor does not take this argument.
+
 ## Construction and inspection
 
 ```python
@@ -79,8 +83,7 @@ The simple constructor accepts `metric="mase"`, `"rmsse"`, `"crps9"` or
 `"scaled_crps9"`. MASE and RMSSE use their lag-one training-naive scales, with
 undefined scales excluded; no arbitrary denominator floor is added. `crps9`
 uses target units. `scaled_crps9` divides by the training activity mean with a
-one-event floor. Version one supports these three metric families. WAPE, MSE,
-MAE and custom objectives are reserved for a later version.
+one-event floor. The supported objectives are the metric families listed above.
 
 These names define losses, not fixed recipes or a mean/median router. To change
 the seasonal lag, floor, scale or reduction, use an explicit contract, for
