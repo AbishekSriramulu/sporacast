@@ -15,7 +15,9 @@ Sporacast supports Python 3.11 and 3.12.
 python -m pip install sporacast
 ```
 
-The [0.2.0.dev0 reference release](https://github.com/AbishekSriramulu/sporacast/releases/tag/freshretailnet-0.2.0.dev0) supplies a separate wheel for applications that use the direct-tree training-row budget. The [FreshRetailNet-LT leaderboard](https://abisheksriramulu.github.io/freshretailnet-intermittent-benchmark/) evaluates this build as its base Sporacast v2 entry.
+The [0.2.0.dev0 reference release](https://github.com/AbishekSriramulu/sporacast/releases/tag/freshretailnet-0.2.0.dev0) supplies a separate wheel for applications that use the direct-tree training-row budget. FreshRetailNet-LT uses this build for its base **Sporacast v2** entry.
+
+The [seven-day FreshRetailNet-LT leaderboard](https://abisheksriramulu.github.io/freshretailnet-intermittent-benchmark/?task=daily-7#leaderboard) also shows **Sporacast with zero-shot forecast features**, listed as **Sporacast v2 · CIProto + t0-gamma features**. For each store-product pair and forecast lead, the benchmark supplies a point forecast and nine deciles from each frozen foundation model. Sporacast uses those 20 extra predictors alongside its usual features to learn from recorded sales. During training, each historical forecast uses only information available when that forecast would have been issued.
 
 ## Use
 
